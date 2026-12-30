@@ -2450,6 +2450,7 @@ func TestConfig_configureProviders_HyperAPIKeyFromEnv(t *testing.T) {
 	pc, ok := cfg.Providers.Get("hyper")
 	require.True(t, ok, "Hyper provider should be configured")
 	require.Equal(t, "env-api-key", pc.APIKey)
+	require.Equal(t, "environment", pc.APIKeySource())
 }
 
 func TestConfig_configureProviders_HyperAPIKeyFromConfigOverrides(t *testing.T) {
