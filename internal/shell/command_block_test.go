@@ -981,3 +981,122 @@ func TestShellBodyBlocked(t *testing.T) {
 		require.ErrorIs(t, err, ErrCommandBlocked)
 	})
 }
+
+// A command substitution in a sibling argument must not hide a literal
+// denied command name or leading statically known arguments from the block
+// list, either at the top level or inside `bash -c`.
+func TestCheckCommandSiblingSubstitution(t *testing.T) {
+	t.Parallel()
+
+	funcs := []BlockFunc{
+		CommandsBlocker([]string{"curl", "wget"}),
+		OpaqueWrapperBlocker(),
+		ArgumentsBlocker("npm", []string{"install"}, []string{"-g"}),
+	}
+
+	tests := []struct {
+		name     string
+		command  string
+		matched  bool
+		reason   string
+		names    []string
+		hidden   bool
+		wrappers [][]string
+	}{
+		{
+			name:    "top-level blocked command with command substitution",
+			command: "curl $(echo x)",
+			matched: true,
+			reason:  "curl",
+			names:   []string{"curl"},
+		},
+		{
+			name:    "top-level blocked command with process substitution",
+			command: "curl <(echo x)",
+			matched: true,
+			reason:  "curl",
+			names:   []string{"curl"},
+		},
+		{
+			name:    "shell body blocked command with command substitution",
+			command: "bash -c 'curl $(echo x)'",
+			matched: true,
+			reason:  "curl",
+			names:   []string{"curl"},
+		},
+		{
+			name:    "wrapped blocked command with command substitution",
+			command: "env X=1 curl $(echo x)",
+			matched: true,
+			reason:  "curl",
+			names:   []string{"curl"},
+		},
+		{
+			name:    "subcommand blocker with leading static args before substitution",
+			command: "npm install -g $(echo pkg)",
+			matched: true,
+			reason:  "npm",
+			names:   []string{"npm"},
+		},
+		{
+			name:    "both outer and substituted blocked commands are named",
+			command: "curl $(wget x)",
+			matched: true,
+			reason:  "curl, wget",
+			names:   []string{"curl", "wget"},
+		},
+		{
+			name:     "opaque wrapper with substitution in later arg",
+			command:  "nice -5 echo $(date)",
+			matched:  true,
+			reason:   "nice hides the command it runs",
+			hidden:   true,
+			wrappers: [][]string{{"nice", "-5", "echo"}},
+		},
+		{
+			name:    "non-blocked command with substitution stays vague only",
+			command: "echo $(date)",
+			matched: false,
+			reason:  "substitution in arguments",
+		},
+		{
+			name:    "shell body non-blocked command with substitution stays vague only",
+			command: "bash -c 'echo $(date)'",
+			matched: false,
+			reason:  "substitution in arguments",
+		},
+		{
+			name:    "subcommand flag after dynamic arg does not match",
+			command: "npm install $(echo pkg) -g",
+			matched: false,
+			reason:  "substitution in arguments",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			check := CheckCommand(tt.command, funcs)
+			require.Equal(t, tt.matched, check.Matched)
+			require.Equal(t, tt.reason, check.Reason)
+			require.Equal(t, tt.names, check.Names)
+			require.Equal(t, tt.hidden, check.Hidden)
+			require.Equal(t, tt.wrappers, check.Wrappers)
+		})
+	}
+
+	t.Run("runtime blocks bash -c with sibling substitution", func(t *testing.T) {
+		t.Parallel()
+		sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: funcs})
+		_, _, err := sh.Exec(t.Context(), "bash -c 'curl $(echo x)'")
+		require.ErrorIs(t, err, ErrCommandBlocked)
+	})
+
+	t.Run("runtime allows non-blocked bash -c with substitution", func(t *testing.T) {
+		t.Parallel()
+		sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: funcs})
+		stdout, _, err := sh.Exec(t.Context(), "bash -c 'echo $(echo ok)'")
+		require.NoError(t, err)
+		require.Equal(t, "ok\n", stdout)
+	})
+}

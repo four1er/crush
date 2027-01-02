@@ -485,9 +485,14 @@ func CheckCommand(command string, blockFuncs []BlockFunc) CommandCheck {
 			args, err := expand.Fields(cfg, node.Args...)
 			if err != nil {
 				// A substitution or expansion we can't resolve without running
-				// something. Be conservative and treat it as dangerous.
+				// something. Record the vague reason, then still check the
+				// literal command name and any leading arguments that expand
+				// cleanly on their own.
 				vague = cmp.Or(vague, "substitution in arguments")
-				return true
+				args = staticLeadingArgs(cfg, node.Args)
+				if len(args) == 0 {
+					return true
+				}
 			}
 			for _, blockFunc := range blockFuncs {
 				if !blockFunc(args) {
@@ -568,6 +573,20 @@ func CheckCommand(command string, blockFuncs []BlockFunc) CommandCheck {
 // named deny-list match and an unanalysable command matters.
 func BlockedCommandReason(command string, blockFuncs []BlockFunc) string {
 	return CheckCommand(command, blockFuncs).Reason
+}
+
+// staticLeadingArgs expands leading words until the first one that requires
+// runtime execution to expand, returning only the statically known prefix.
+func staticLeadingArgs(cfg *expand.Config, words []*syntax.Word) []string {
+	var args []string
+	for _, w := range words {
+		fields, err := expand.Fields(cfg, w)
+		if err != nil {
+			break
+		}
+		args = append(args, fields...)
+	}
+	return args
 }
 
 // isDynamicWord reports whether a word's value depends on runtime state, i.e.
